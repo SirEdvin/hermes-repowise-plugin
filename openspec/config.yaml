@@ -1,0 +1,21 @@
+schema: spec-driven
+
+# Shared across the four artifacts. Keep project-specific design decisions out of this list.
+rules:
+  proposal: &shared
+    - Solve the problem with the fewest requirements, tasks and moving parts. Remove before you add.
+    - Use an existing mechanism when it meets the requirement. If you need a new one, explain why.
+    - Do not add options, settings or abstractions that the change does not need. List them as out of scope.
+    - Put each fact in one place. Refer to it from other artifacts; do not copy it.
+    - Write in ASD-STE100 Simplified Technical English. Keep "SHALL" in requirements.
+    - Use one word for one meaning and one meaning for one word. Use the same name for the same thing in all artifacts.
+    - Write technical names exactly, in backticks. Examples include tool names, commands, configuration keys and file paths.
+    - Write one topic in each sentence. Aim for 20 words in an instruction and 25 words in a description. Do not write more than 35 words in a sentence.
+    - A scenario line (WHEN, THEN, AND) can be longer when it names exact IDs or values. Do not split one condition across lines to stay short.
+    - Write a maximum of 6 sentences in a paragraph. Use a vertical list for a sequence or for more than three items.
+    - Use the active voice and simple tenses. Write instructions in the imperative.
+    - Do not leave out articles ("the", "a"). Do not use a cluster of more than three nouns.
+    - Do not use slang, idioms, metaphors or vague words such as "etc.", "some", "properly" or "as needed".
+  design: *shared
+  specs: *shared
+  tasks: *shared
