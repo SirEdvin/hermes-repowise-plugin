@@ -4,26 +4,26 @@ The requirement names below refer to `specs/hook-bridge/spec.md`. The decision n
 
 ## 1. Plugin skeleton
 
-- [ ] 1.1 Create `plugin.yaml` and `pyproject.toml` as in design D9, and verify that `uv run --extra test pytest -q` starts and collects zero tests without an error.
-- [ ] 1.2 Add the subprocess function to `__init__.py`: it sends one JSON payload, applies the time limit, sets `REPOWISE_HOOK_UPDATED_OUTPUT=0` and returns the parsed `hookSpecificOutput` or `None`. Verify with tests for the three scenarios of the requirement "Fail open".
-- [ ] 1.3 Add `register` and the terminal backend check from design D8. Verify with tests for the two scenarios of the requirement "Inactive conditions".
-- [ ] 1.4 Replace `README.md` with the installation steps and the upstream command for MCP and `AGENTS.md`. Verify that `hermes plugins list` shows `repowise` after the documented steps.
+- [x] 1.1 Create `plugin.yaml` and `pyproject.toml` as in design D9, and verify that `uv run --extra test pytest -q` starts and collects zero tests without an error.
+- [x] 1.2 Add the subprocess function to `__init__.py`: it sends one JSON payload, applies the time limit, sets `REPOWISE_HOOK_UPDATED_OUTPUT=0` and returns the parsed `hookSpecificOutput` or `None`. Verify with tests for the three scenarios of the requirement "Fail open".
+- [x] 1.3 Add `register` and the terminal backend check from design D8. Verify with tests for the two scenarios of the requirement "Inactive conditions".
+- [x] 1.4 Replace `README.md` with the installation steps and the upstream command for MCP and `AGENTS.md`. Verify that `hermes plugins list` shows `repowise` after the documented steps.
 
 ## 2. Session and subagent context
 
-- [ ] 2.1 Add the `pre_llm_call` callback from design D2 and D4. Verify with tests for all scenarios of the requirements "Session context" and "Subagent context".
-- [ ] 2.2 Store the `SessionStart` and `SubagentStart` outputs of `repowise` 0.64.0 in `tests/data/`. Verify that the tests of task 2.1 read these files.
+- [x] 2.1 Add the `pre_llm_call` callback from design D2 and D4. Verify with tests for all scenarios of the requirements "Session context" and "Subagent context".
+- [x] 2.2 Store the `SessionStart` and `SubagentStart` outputs of `repowise` 0.64.0 in `tests/data/`. Verify that the tests of task 2.1 read these files.
 
 ## 3. Terminal command rewrite
 
-- [ ] 3.1 Add the `pre_tool_call` callback from design D6. Verify with tests for all scenarios of the requirement "Terminal command rewrite".
-- [ ] 3.2 Add the limits for the command rewrite to `README.md`: the `~/.claude/settings.json` rules, a second command rewriter, and `distill.commands.enabled`. Verify that each limit in the design section "Risks / Trade-offs" that names `README.md` for the rewrite has one sentence.
+- [x] 3.1 Add the `pre_tool_call` callback from design D6. Verify with tests for all scenarios of the requirement "Terminal command rewrite".
+- [x] 3.2 Add the limits for the command rewrite to `README.md`: the `~/.claude/settings.json` rules, a second command rewriter, and `distill.commands.enabled`. Verify that each limit in the design section "Risks / Trade-offs" that names `README.md` for the rewrite has one sentence.
 
 ## 4. Tool result context
 
-- [ ] 4.1 Add the translation table from design D3. Verify with tests for all scenarios of the requirements "Tool name translation" and "Tool result translation".
-- [ ] 4.2 Add the `transform_tool_result` callback from design D2 and D5. Verify with tests for all scenarios of the requirements "Tool result context", "Failed tool context" and "Terminal result context".
-- [ ] 4.3 Add the limit for `transform_tool_result` to `README.md`. Verify that the sentence names `security-guidance` as an example.
+- [x] 4.1 Add the translation table from design D3. Verify with tests for all scenarios of the requirements "Tool name translation" and "Tool result translation".
+- [x] 4.2 Add the `transform_tool_result` callback from design D2 and D5. Verify with tests for all scenarios of the requirements "Tool result context", "Failed tool context" and "Terminal result context".
+- [x] 4.3 Add the limit for `transform_tool_result` to `README.md`. Verify that the sentence names `security-guidance` as an example.
 
 ## 5. Integration check
 
