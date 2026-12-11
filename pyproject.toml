@@ -3,6 +3,7 @@ name = "hermes-repowise-plugin"
 version = "0.1.0"
 description = "Hermes directory plugin that bridges Hermes hooks to the RepoWise hook programs."
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.10"
 dependencies = []
 

@@ -70,6 +70,10 @@ To roll back, run `hermes plugins disable repowise`. The plugin writes no Hermes
 uv run --extra test pytest -q
 ```
 
-The tests in `tests/` replace the subprocess call. `tests/data/` holds outputs and payloads recorded with `repowise` 0.64.0.
+The tests in `tests/` replace the subprocess call. `tests/data/` holds outputs and payloads recorded with `repowise` 0.64.0. The local paths and session IDs in the payloads are replaced with placeholders.
 
 The OpenSpec changes are in `openspec/`. Run `openspec list` to see them. The writing rules for proposals, designs, specs and tasks are in `openspec/config.yaml`.
+
+## License
+
+MIT. See `LICENSE`. The plugin runs the AGPL-3.0 `repowise` programs as separate processes and does not include or import their code.

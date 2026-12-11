@@ -1,6 +1,6 @@
 {
-  "session_id": "local-e6199d40b886f96fbe75f9226c7b997895cbcdd87398b6e9390eac0c7d1b5d11",
-  "cwd": "/home/siredvin/.hermes/profiles/albina/cache/scratch/rw/repo",
+  "session_id": "local-example-session",
+  "cwd": "/path/to/repo",
   "tool_name": "mcp__repowise__search_codebase",
   "tool_input": {
     "query": "run_hook"
