@@ -1,0 +1,15 @@
+{
+  "session_id": "local-e6199d40b886f96fbe75f9226c7b997895cbcdd87398b6e9390eac0c7d1b5d11",
+  "cwd": "/home/siredvin/.hermes/profiles/albina/cache/scratch/rw/repo",
+  "tool_name": "Grep",
+  "tool_input": {
+    "pattern": "zzqqxx_no_such_text_42",
+    "path": "/home/siredvin/.hermes/profiles/albina/cache/scratch/rw/repo"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_response": {
+    "mode": "content",
+    "content": "",
+    "numLines": 0
+  }
+}

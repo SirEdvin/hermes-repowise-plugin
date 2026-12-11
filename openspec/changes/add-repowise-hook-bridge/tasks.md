@@ -27,11 +27,11 @@ The requirement names below refer to `specs/hook-bridge/spec.md`. The decision n
 
 ## 5. Integration check
 
-- [ ] 5.1 Enable the plugin in a Hermes CLI session in a repository that has a `.repowise/` index. Verify that the first turn contains the `[repowise` context line.
-- [ ] 5.2 In that session, read a file, edit it with `patch`, and read it again. Verify that the second result ends with the stale-read notice.
-- [ ] 5.3 In that session, set `distill.commands.enabled` to true and run `git status` with the `terminal` tool. Verify that the executed command starts with `repowise distill`.
-- [ ] 5.4 In that session, call one RepoWise MCP tool and one `search_files` call with no match. Store the two payloads that the plugin sent in `tests/data/`, and verify that `repowise-augment` exits with code 0 for each.
-- [ ] 5.5 Record the value of `resolve_agent_cwd()` in a subagent from `delegate_task`. Verify that the value is the repository of the parent session, and add the result to `README.md` if it is not.
+- [x] 5.1 Enable the plugin in a Hermes CLI session in a repository that has a `.repowise/` index. Verify that the first turn contains the `[repowise` context line.
+- [x] 5.2 In that session, read a file, edit it with `patch`, and read it again. Verify that the second result ends with the stale-read notice.
+- [x] 5.3 In that session, set `distill.commands.enabled` to true and run `git status` with the `terminal` tool. Verify that the executed command starts with `repowise distill`.
+- [x] 5.4 In that session, call one RepoWise MCP tool and one `search_files` call with no match. Store the two payloads that the plugin sent in `tests/data/`, and verify that `repowise-augment` exits with code 0 for each.
+- [x] 5.5 Record the value of `resolve_agent_cwd()` in a subagent from `delegate_task`. Verify that the value is the repository of the parent session, and add the result to `README.md` if it is not.
 
 ## Workflow follow-up
 
