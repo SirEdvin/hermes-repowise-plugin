@@ -1,0 +1,15 @@
+{
+  "session_id": "local-example-session",
+  "cwd": "/path/to/repo",
+  "tool_name": "Grep",
+  "tool_input": {
+    "pattern": "zzqqxx_no_such_text_42",
+    "path": "/path/to/repo"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_response": {
+    "mode": "content",
+    "content": "",
+    "numLines": 0
+  }
+}

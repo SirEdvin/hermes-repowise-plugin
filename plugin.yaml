@@ -1,0 +1,7 @@
+name: repowise
+version: 0.1.0
+description: Bridge Hermes hooks to the RepoWise hook programs for Claude Code.
+provides_hooks:
+  - pre_llm_call
+  - pre_tool_call
+  - transform_tool_result
