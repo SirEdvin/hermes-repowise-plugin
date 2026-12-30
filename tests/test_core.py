@@ -1,6 +1,27 @@
 import json
 import subprocess
 
+import pytest
+
+
+@pytest.mark.parametrize('parent', ['', 'parent'])
+def test_adaptive_startup(plugin, host, settings, parent, hook, data):
+    plugin.register(host)
+    start = host.hooks['pre_llm_call']
+    kwargs = {'session_id': 's', 'parent_session_id': parent}
+    assert start(**kwargs) is None and not hook.calls
+    assert start(**kwargs, is_first_turn=True) is None
+    original = json.loads(data('session_start.json'))['hookSpecificOutput']['additionalContext']
+    original += '\nDecision. Keep alias. Setup.'
+    hook.answer(original)
+    adapted = start(**kwargs, is_first_turn=True)['context']
+    assert 'MUST call' not in adapted and adapted.splitlines()[1:] == original.splitlines()[1:]
+    for word in ('known file', 'search_codebase', 'get_context', 'get_why', 'get_answer', 'across files', 'reuse', 'worktree'):
+        assert word in adapted
+    for text in (original.replace('MUST', 'might'), 'quote: '+original, adapted):
+        hook.answer(text)
+        assert start(**kwargs, is_first_turn=True)['context'] == text
+
 
 # --- Fail open ---------------------------------------------------------------------------------
 

@@ -1,7 +1,7 @@
 """Hermes plugin that bridges Hermes hooks to the RepoWise hook programs for Claude Code.
 
-All RepoWise logic lives in the installed ``repowise-augment`` and ``repowise-rewrite``
-programs. This module only translates payloads in the two directions and fails open.
+The two external helpers remain optional at runtime. Local operators can also
+opt into workspace routing and adaptive guidance.
 """
 
 import json
@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +24,7 @@ def run_hook(program, payload):
     """Send one Claude Code payload to a hook program; return its ``hookSpecificOutput`` or ``None``."""
     try:
         proc = subprocess.run(
-            [program], input=json.dumps(payload), capture_output=True, text=True,
+            [program], input=json.dumps(payload), capture_output=True, text=True, check=False,
             timeout=TIMEOUTS[program], env={**os.environ, "REPOWISE_HOOK_UPDATED_OUTPUT": "0"},
         )
     except subprocess.TimeoutExpired:
@@ -56,8 +57,8 @@ def _fail_open(fn):
     def wrapper(**kwargs):
         try:
             return fn(**kwargs) if _local() else None
-        except Exception as exc:  # a hook must never reach Hermes
-            logger.debug("repowise hook %s failed: %s", fn.__name__, exc)
+        except Exception:  # noqa: BLE001 - never expose hook exceptions or stop the host
+            logger.debug("repowise hook %s failed", fn.__name__)
             return None
 
     wrapper.__name__ = fn.__name__
@@ -197,11 +198,78 @@ def on_transform_tool_result(tool_name="", args=None, result=None, session_id=""
     return f"{result}\n\n{context}" if isinstance(context, str) and context else None
 
 
+def _home():
+    from hermes_constants import get_hermes_home
+    return get_hermes_home()
+
+
+def _interfaces():
+    from agent.runtime_cwd import resolve_agent_cwd
+    from hermes_sdk import hooks, middleware
+    from hermes_yaml import safe_load
+    if not callable(resolve_agent_cwd):
+        raise TypeError
+    lifecycle = (hooks.tool.before_call, hooks.tool.started, hooks.tool.finished,
+                 hooks.turn.end, hooks.session.close)
+    return {hook.name for hook in lifecycle}, {middleware.tool_request.name, middleware.llm_request.name}, safe_load
+
+
+def _policy(ctx):
+    try:
+        options = json.loads((_home() / 'repowise.json').read_text(encoding='utf-8'))
+        if options.get('adaptive') is not True:
+            return None
+        root = Path(options['workspace'])
+        server = options.get('server', 'repowise')
+        if (not root.is_absolute() or not re.fullmatch(r'[A-Za-z0-9_-]+', server)
+                or not isinstance(options.get('diagnostics', False), bool)
+                or options.keys() - {'adaptive', 'workspace', 'server', 'diagnostics'}):
+            raise ValueError
+    except (FileNotFoundError, ImportError):
+        return None
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError):
+        logger.warning('repowise: invalid settings')
+        return None
+    try:
+        hooks, middleware, load = _interfaces()
+        if (not callable(getattr(ctx, 'register_middleware', None)) or not callable(load)
+                or not {'tool_request', 'llm_request'} <= middleware
+                or not {'pre_tool_call', 'on_tool_start', 'post_tool_call', 'on_session_end', 'on_session_finalize'} <= hooks):
+            raise ValueError
+        from .adaptive import Policy
+        return Policy(root, server, load, lambda: _cwd(), options.get('diagnostics', False))
+    except Exception:  # noqa: BLE001 - optional host interfaces must not disable the bridge
+        logger.warning('repowise: adaptive policy unavailable')
+        return None
+
+
 def register(ctx):
     missing = [p for p in (AUGMENT, REWRITE) if shutil.which(p) is None]
     if missing:
         logger.warning("repowise: %s not found on PATH; hooks not registered", ", ".join(missing))
         return
-    ctx.register_hook("pre_llm_call", on_pre_llm_call)
-    ctx.register_hook("pre_tool_call", on_pre_tool_call)
+    policy = _policy(ctx) if _local() else None
+    if policy:
+        ctx.register_middleware('tool_request', _fail_open(policy.route))
+        ctx.register_middleware('llm_request', _fail_open(policy.request))
+        ctx.register_hook('on_tool_start', _fail_open(policy.start))
+        ctx.register_hook('post_tool_call', _fail_open(policy.finish))
+        ctx.register_hook('on_session_end', _fail_open(policy.end))
+        ctx.register_hook('on_session_finalize', _fail_open(policy.finalize))
+
+    def startup(**kwargs):
+        out = on_pre_llm_call(**kwargs)
+        if out:
+            from .guidance import startup as adapt_startup
+            return {'context': adapt_startup(out['context'])}
+
+    def guard(**kwargs):
+        if policy and _local():
+            refusal = policy.guard(**kwargs)
+            if refusal:
+                return refusal
+        return on_pre_tool_call(**kwargs)
+
+    ctx.register_hook("pre_llm_call", startup if policy else on_pre_llm_call)
+    ctx.register_hook("pre_tool_call", guard if policy else on_pre_tool_call)
     ctx.register_hook("transform_tool_result", on_transform_tool_result)

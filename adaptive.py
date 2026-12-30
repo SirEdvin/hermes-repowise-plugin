@@ -1,0 +1,254 @@
+"""One policy per plugin registration. Never infer a workspace from a project file."""
+
+import json
+import logging
+import os
+import subprocess
+from collections import Counter, defaultdict
+from pathlib import Path
+from threading import RLock
+from time import monotonic as clock
+
+from . import guidance
+from .evidence import assess, digest
+
+logger = logging.getLogger(__name__)
+
+
+# Repository queries in the supported server. Not list_repos, workspace-only
+# methods, mutation tools, resource adapters or an outer tool_call wrapper.
+QUERIES = {
+    "get_answer",
+    "get_context",
+    "get_symbol",
+    "get_why",
+    "search_codebase",
+    "get_risk",
+    "get_change_risk",
+    "get_dependency_path",
+    "get_execution_flows",
+    "get_overview",
+    "get_health",
+    "get_dead_code",
+    "get_conformance",
+}
+
+
+def git(cwd, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.run(
+        ["git", "--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false", *args],
+        cwd=cwd,
+        env={**env, "GIT_NO_LAZY_FETCH": "1"},
+        capture_output=True,
+        timeout=1,
+        check=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+    ).stdout.rstrip("\n")
+
+
+def selected(args):
+    repo = args.get("repo") if isinstance(args, dict) else None
+    return isinstance(repo, str) and bool(repo.strip())
+
+
+def remember(table, key, value, limit=128):
+    table.pop(key, None)
+    table[key] = value
+    if len(table) > limit:
+        del table[next(iter(table))]
+
+
+def measure(counts, evidence, start, end, repeated):
+    if not evidence:
+        counts["prevented"] += 1
+        return
+    counts["executed"] += 1
+    if start is None:
+        counts["unknown"] += 1
+    else:
+        counts["matched"] += 1
+        counts["elapsed_ms"] += round(1000 * (end - start))
+    if evidence.failed:
+        counts["failed"] += 1
+    elif evidence.fallback:
+        counts["fallback"] += 1
+    elif evidence.missing:
+        counts["partial" if evidence.resolved else "miss"] += 1
+    else:
+        counts["success"] += 1
+    counts.update(
+        {
+            key: int(n)
+            for key, n in [
+                ("stale", evidence.stale),
+                ("resolved", evidence.resolved),
+                ("missing", evidence.missing),
+                ("repeated", repeated),
+            ]
+            if n
+        }
+    )
+
+
+class Session:
+    def __init__(self, diagnostics):
+        self.totals = defaultdict(Counter) if diagnostics else None
+        self.started = {}
+        self.completed = {}
+        self.degraded = {}
+        self.queries = {}
+
+    def observe(self, method, args, evidence):
+        repo = digest(args.get("repo"))
+        query = digest((method, args))
+        prior = self.queries.pop(query, None)
+        repeated = prior is not None and prior == evidence.fingerprint
+        if evidence.fingerprint:
+            remember(self.queries, query, evidence.fingerprint)
+        if method == "get_answer":
+            if evidence.fallback:
+                remember(self.degraded, repo, True)
+            elif evidence.synthesis:
+                self.degraded.pop(repo, None)
+        notes = []
+        if evidence.verify:
+            notes.append(evidence.verify)
+        if repeated:
+            notes.append("Reuse this evidence before repeating the same query.")
+        if repo in self.degraded:
+            notes.append(
+                "For this member (no-llm-provider), prefer search_codebase or get_context over get_answer."
+            )
+        return " ".join(notes), repeated
+
+
+class Policy:
+    def __init__(self, root, server, load, cwd, diagnostics):
+        self.diagnostics = diagnostics
+        self.root, self.load, self.cwd = root, load, cwd
+        self.tools = {f"mcp__{server}__{method}": method for method in QUERIES}
+        self.sessions = {}
+        self.lock = RLock()
+
+    def session(self, key):
+        now = clock()
+        while self.sessions and next(iter(self.sessions.values()))[0] < now - 1800:
+            del self.sessions[next(iter(self.sessions))]
+        state = self.sessions[key][1] if key in self.sessions else Session(self.diagnostics)
+        remember(self.sessions, key, (now, state), limit=64)
+        return state
+
+    def start(self, tool_name, session_id, tool_call_id, **_):
+        if self.diagnostics and tool_name in self.tools and session_id and tool_call_id:
+            with self.lock:
+                state = self.session(digest(session_id))
+                key = digest(tool_call_id)
+                if key not in state.started and key not in state.completed:
+                    remember(state.started, key, clock())
+
+    def finish(self, tool_name, args, result, session_id, tool_call_id, status="ok", **_):
+        method = self.tools.get(tool_name)
+        if not method or not session_id or not tool_call_id:
+            return
+        end = clock() if self.diagnostics else None
+        session, key = digest(session_id), digest(tool_call_id)
+        with self.lock:
+            state = self.session(session)
+            if key in state.completed:
+                if self.diagnostics:
+                    state.totals[method]["duplicates"] += 1
+                return
+            remember(state.completed, key, "")
+            start = state.started.pop(key, None)
+        blocked = status == "blocked" or not selected(args)
+        evidence = None if blocked else assess(self.member, git, args, result, status)
+        with self.lock:
+            # Git runs outside the lock. Don't resurrect a closed or evicted session.
+            if (
+                session not in self.sessions
+                or self.sessions[session][1] is not state
+                or key not in state.completed
+            ):
+                return
+            note, repeated = state.observe(method, args, evidence) if evidence else ("", False)
+            state.completed[key] = note
+            if self.diagnostics:
+                measure(state.totals[method], evidence, start, end, repeated)
+
+    def request(self, request, api_mode, session_id=None, **_):
+        notes = []
+        if session_id:
+            with self.lock:
+                state = self.session(digest(session_id))
+                for item in reversed(request.get("input") or []):
+                    if item.get("type") != "function_call_output":
+                        break
+                    note = state.completed.get(digest(item.get("call_id")))
+                    if note:
+                        notes.append("RepoWise result " + str(len(notes) + 1) + " (newest first): " + note)
+        return guidance.adapt(request, api_mode, self.cwd, notes[:16])
+
+    def end(self, session_id, **_):
+        # Hermes ends a turn here, not the conversation. Discard call data
+        # before reporting; only bounded retrieval fingerprints survive.
+        with self.lock:
+            entry = self.sessions.get(digest(session_id))
+            if not entry:
+                return
+            _, state = entry
+            state.started.clear()
+            state.completed.clear()
+            totals = state.totals
+            if totals:
+                state.totals = defaultdict(Counter)
+        if totals:
+            logger.info("repowise totals: %s", json.dumps(totals, sort_keys=True))
+
+    def finalize(self, session_id, **_):
+        with self.lock:
+            self.sessions.pop(digest(session_id), None)
+
+    def member(self):
+        top, common = git(
+            self.cwd(), "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"
+        ).splitlines()
+        checkout, shared = Path(top).resolve(), Path(common).resolve()
+        inventory = self.root / ".repowise-workspace.yaml"
+        if not inventory.is_file() or inventory.stat().st_size > 1024 * 1024:
+            raise ValueError
+        rows = self.load(inventory.read_text(encoding="utf-8"))["repos"]
+        if not isinstance(rows, list) or len(rows) > 4096:
+            raise ValueError
+        aliases = set()
+        matches = []
+        for row in rows:
+            path, alias = row["path"], row["alias"]
+            if (
+                not isinstance(path, str)
+                or not path.strip()
+                or not isinstance(alias, str)
+                or not alias.strip()
+                or alias != alias.strip()
+                or alias == "all"
+                or alias in aliases
+            ):
+                raise ValueError
+            aliases.add(alias)
+            primary = (self.root / path).resolve()
+            if primary == checkout or primary / ".git" == shared:
+                matches.append(row)
+        (member,) = matches
+        return checkout, member
+
+    def route(self, tool_name="", args=None, **_):
+        if tool_name in self.tools and isinstance(args, dict) and not selected(args):
+            _, member = self.member()
+            return {"args": dict(args, repo=member["alias"])}
+
+    def guard(self, tool_name="", args=None, **_):
+        # Request middleware fails open. Independently check the final selection,
+        # without touching Git, parsing YAML or starting another dispatch.
+        if tool_name in self.tools and not selected(args):
+            return {"action": "block", "message": "Use list_repos and retry with an explicit alias in repo."}

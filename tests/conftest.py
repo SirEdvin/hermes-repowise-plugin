@@ -1,9 +1,12 @@
 import importlib.util
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+
+pytest_plugins = ['test_policy']
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(__file__).parent / "data"
@@ -13,6 +16,10 @@ DATA = Path(__file__).parent / "data"
 def plugin(monkeypatch, tmp_path):
     spec = importlib.util.spec_from_file_location("repowise_plugin", ROOT / "__init__.py")
     mod = importlib.util.module_from_spec(spec)
+    for name in list(sys.modules):
+        if name.startswith(spec.name + '.'):
+            monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setitem(sys.modules, spec.name, mod)
     spec.loader.exec_module(mod)
     monkeypatch.setattr(mod, "_cwd", lambda: str(tmp_path))
     monkeypatch.delenv("TERMINAL_ENV", raising=False)
