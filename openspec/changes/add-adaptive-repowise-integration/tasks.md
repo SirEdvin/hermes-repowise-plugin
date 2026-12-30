@@ -2,9 +2,9 @@
 
 ## 1. Verify the host interfaces
 
-- [ ] 1.1 Record the Hermes and RepoWise versions. Run `uv run --frozen --extra test pytest -q` and verify the existing bridge tests pass.
-- [ ] 1.2 Add an isolated probe under `tests/` for the provider adapter. Verify the project boundary and protected text in direct, resumed and child requests. Follow the stop rule in D1.
-- [ ] 1.3 Exercise direct and deferred calls with two disposable indexed repositories. Verify the received arguments, the ability to prevent an ambiguous query and the unchanged approval path. Document the supported interfaces and commands.
+- [x] 1.1 Record the Hermes and RepoWise versions. Run `uv run --frozen --extra test pytest -q` and verify the existing bridge tests pass.
+- [x] 1.2 Add an isolated probe under `tests/` for the provider adapter. Verify the project boundary and protected text in direct, resumed and child requests. Follow the stop rule in D1.
+- [x] 1.3 Exercise direct and deferred calls with two disposable indexed repositories. Verify the received arguments, the ability to prevent an ambiguous query and the unchanged approval path. Document the supported interfaces and commands.
 
 ## 2. Route queries and check the checkout
 
