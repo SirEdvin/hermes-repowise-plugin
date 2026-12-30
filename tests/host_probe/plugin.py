@@ -1,6 +1,7 @@
 """Independent observer and approval challenge. Never rewrite a request or select an alias."""
 
 import json
+import os
 from pathlib import Path
 
 from agent.runtime_cwd import resolve_agent_cwd
@@ -31,7 +32,7 @@ def request(request, session_id, api_mode, **_):
            headers=text.count(HEADER), project=text.count(project), original=request['input'])
 
 
-SEARCH = 'mcp__atlas__search_codebase'
+SEARCH = os.environ['PROBE_SEARCH']
 
 
 def guard(tool_name, args, tool_call_id, **_):
@@ -45,7 +46,7 @@ def guard(tool_name, args, tool_call_id, **_):
 
 def register(ctx):
     def competing(tool_name, result, **_):
-        if tool_name.startswith('mcp__atlas__get_'):
+        if tool_name in (os.environ['PROBE_CONTEXT'], os.environ['PROBE_ANSWER']):
             record('competing', original=result, name=tool_name)
             return result + '\n\nIndependent note.'
     ctx.register_hook('transform_tool_result', competing)

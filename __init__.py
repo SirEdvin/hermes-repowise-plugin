@@ -207,11 +207,14 @@ def _interfaces():
     from agent.runtime_cwd import resolve_agent_cwd
     from hermes_sdk import hooks, middleware
     from hermes_yaml import safe_load
-    if not callable(resolve_agent_cwd):
+    from tools.registry import registry
+    owner = registry.get_toolset_for_tool
+    if not callable(resolve_agent_cwd) or not callable(owner):
         raise TypeError
     lifecycle = (hooks.tool.before_call, hooks.tool.started, hooks.tool.finished,
                  hooks.turn.end, hooks.session.close)
-    return {hook.name for hook in lifecycle}, {middleware.tool_request.name, middleware.llm_request.name}, safe_load
+    return ({hook.name for hook in lifecycle}, {middleware.tool_request.name, middleware.llm_request.name},
+            safe_load, owner)
 
 
 def _policy(ctx):
@@ -231,13 +234,13 @@ def _policy(ctx):
         logger.warning('repowise: invalid settings')
         return None
     try:
-        hooks, middleware, load = _interfaces()
+        hooks, middleware, load, owner = _interfaces()
         if (not callable(getattr(ctx, 'register_middleware', None)) or not callable(load)
                 or not {'tool_request', 'llm_request'} <= middleware
                 or not {'pre_tool_call', 'on_tool_start', 'post_tool_call', 'on_session_end', 'on_session_finalize'} <= hooks):
             raise ValueError
         from .adaptive import Policy
-        return Policy(root, server, load, lambda: _cwd(), options.get('diagnostics', False))
+        return Policy(root, server, load, lambda: _cwd(), options.get('diagnostics', False), owner)
     except Exception:  # noqa: BLE001 - optional host interfaces must not disable the bridge
         logger.warning('repowise: adaptive policy unavailable')
         return None

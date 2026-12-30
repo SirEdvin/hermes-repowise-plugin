@@ -14,11 +14,14 @@ SEARCH = "mcp__atlas__search_codebase"
 def host(plugin, tmp_path, monkeypatch):
     monkeypatch.setattr(plugin.shutil, "which", lambda _: "/bin/program")
     monkeypatch.setattr(plugin, "_home", lambda: tmp_path)
-    monkeypatch.setattr(plugin, "_interfaces", lambda: (BRIDGE | EXTRA, MIDDLEWARE, json.loads))
     hooks = {}
-    return SimpleNamespace(
-        register_hook=hooks.__setitem__, register_middleware=hooks.__setitem__, hooks=hooks
+    ctx = SimpleNamespace(
+        register_hook=hooks.__setitem__, register_middleware=hooks.__setitem__, hooks=hooks, owner="mcp-atlas"
     )
+    monkeypatch.setattr(
+        plugin, "_interfaces", lambda: (BRIDGE | EXTRA, MIDDLEWARE, json.loads, lambda _: ctx.owner)
+    )
+    return ctx
 
 
 @pytest.fixture
@@ -50,7 +53,7 @@ def test_original(plugin, host, bad, tmp_path, hook):
 
 
 def test_unsupported(plugin, host, settings, monkeypatch, caplog):
-    monkeypatch.setattr(plugin, "_interfaces", lambda: (BRIDGE | EXTRA, {"tool_request"}, json.loads))
+    monkeypatch.setattr(plugin, "_interfaces", lambda: (BRIDGE | EXTRA, {"tool_request"}, json.loads, str))
     plugin.register(host)
     assert set(host.hooks) == BRIDGE and "unavailable" in caplog.text
 
@@ -107,6 +110,37 @@ def test_mapping(checkout, host, tmp_path, monkeypatch, plugin):
     for name in ("tool_call", "mcp__atlas__list_repos", "mcp__atlas2__get_answer", "mcp__atlas__unknown"):
         assert route(tool_name=name, args=args) is None
         assert host.hooks["pre_tool_call"](tool_name=name, args=args) is None
+
+
+@pytest.mark.parametrize(
+    "server,name",
+    [
+        ("atlas-demo", "mcp__atlas_demo__search_codebase"),
+        ("atlas-" + "a" * 55, "mcp__atlas_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_634b77a9"),
+    ],
+)
+def test_wire_name(checkout, host, tmp_path, settings, plugin, server, name):
+    (tmp_path / "repowise.json").write_text(json.dumps(dict(settings, server=server)))
+    host.owner = "mcp-" + server
+    plugin.register(host)
+    route, guard = host.hooks["tool_request"], host.hooks["pre_tool_call"]
+    assert route(tool_name=name, args={}) == {"args": {"repo": "second"}}
+    assert guard(tool_name=name, args={})["action"] == "block"
+    for fn in (route, guard):
+        assert fn(tool_name=name, args={"repo": "first"}) is None
+    host.owner = "mcp-" + server.replace("-", "_")
+    for fn in (route, guard):
+        assert fn(tool_name=name, args={}) is None
+    host.owner = None
+    assert route(tool_name=name, args={}) is None
+    assert guard(tool_name=name, args={})["action"] == "block"
+
+
+def test_registry_failure(checkout, host):
+    del host.owner
+    assert host.hooks["tool_request"](tool_name=SEARCH, args={}) is None
+    assert host.hooks["pre_tool_call"](tool_name=SEARCH, args={})["action"] == "block"
+    assert host.hooks["pre_tool_call"](tool_name=SEARCH, args={"repo": "second"}) is None
 
 
 @pytest.mark.parametrize(

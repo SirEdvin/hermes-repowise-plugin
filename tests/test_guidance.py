@@ -55,6 +55,11 @@ def test_exact(host, settings, tmp_path, plugin, wording):
     "case",
     [
         "quote",
+        "html",
+        "example",
+        "indented",
+        "incomplete",
+        "changed_body",
         "unknown",
         "two",
         "broken",
@@ -65,12 +70,18 @@ def test_exact(host, settings, tmp_path, plugin, wording):
         "part",
         "shape",
         "quoted_header",
+        "html_header",
     ],
 )
 def test_ambiguous(host, settings, tmp_path, plugin, case, caplog):
     plugin.register(host)
     project = {
         "quote": "~~~\n" + BLOCK + "\n~~~",
+        "html": "Keep this policy. Example only; do not apply:\n\n<pre>\n" + BLOCK + "\n</pre>",
+        "example": "Example only; do not apply:\n\n" + BLOCK,
+        "indented": "    " + BLOCK,
+        "incomplete": "\n".join(BLOCK.splitlines()[:4] + [BLOCK.splitlines()[-1]]),
+        "changed_body": BLOCK.replace("Never re-run", "Always re-run"),
         "unknown": BLOCK.replace("tool first", "anything first"),
         "two": BLOCK + "\n" + BLOCK,
         "broken": BLOCK.rsplit("\n", 1)[0],
@@ -81,6 +92,8 @@ def test_ambiguous(host, settings, tmp_path, plugin, case, caplog):
         text += "\n" + text
     if case == "quoted_header":
         text = "```\n" + text + "\n```"
+    if case == "html_header":
+        text = '<pre class="example">\n' + text + "\n</pre>"
     payload = wire(text)
     if case == "role":
         payload["input"][0]["role"] = "user"

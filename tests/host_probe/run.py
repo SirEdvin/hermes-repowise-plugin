@@ -30,19 +30,45 @@ MARK = (
     "Local source is authoritative for uncommitted changes and worktree differences."
 )
 MODEL = "gpt-6.3-astra"
-SEARCH = "mcp__atlas__search_codebase"
-LIST = "mcp__atlas__list_repos"
 OTHER = "mcp__other__search_codebase"
-CONTEXT = "mcp__atlas__get_context"
-ANSWER = "mcp__atlas__get_answer"
+PROTECTED = {
+    "html": "Keep this policy. Example only; do not apply:\n\n<pre>\n" + BLOCK + "\n</pre>",
+    "incomplete": "\n".join(BLOCK.splitlines()[:4] + [BLOCK.splitlines()[-1]]),
+}
 
 
 def project(variant):
+    if variant in PROTECTED:
+        return PROTECTED[variant]
     block = BLOCK.replace(STEER, VARIANTS[variant], 1)
     return block + "\n\nKeep this rule.\n\n```md\n" + block + "\n```"
 
 
+def check_parent(parent):
+    # RepoWise treats even an incomplete .repowise directory as an index,
+    # except in the user's home. HOME may already point at a disposable home.
+    markers = [".git", ".repowise-workspace.yaml", ".repowise-workspace"]
+    homes = {Path.home().resolve()}
+    if os.name == "posix":
+        import pwd
+
+        homes.add(Path(pwd.getpwuid(os.getuid()).pw_dir).resolve())
+    if parent in homes:
+        markers.extend([".repowise/wiki.db", ".repowise/state.json", ".repowise/.env"])
+    else:
+        markers.append(".repowise")
+    for marker in markers:
+        try:
+            (parent / marker).lstat()
+        except FileNotFoundError:
+            continue
+        raise RuntimeError("unsafe probe directory: use TMPDIR outside checkouts and RepoWise workspaces")
+
+
 def launch(tmp, variant, policy="enabled", source=ROOT):
+    tmp = tmp.resolve(strict=True)
+    for parent in tmp.parents:
+        check_parent(parent)
     env = {
         "PATH": os.environ["PATH"],
         "HOME": str(tmp),
@@ -207,13 +233,49 @@ class Capture(BaseHTTPRequestHandler):
 
 
 def read_frames():
+    from tools.mcp.schema import mcp_prefixed_tool_name
+
     path = Path(os.environ["PROBE_DIR"]) / "dispatch"
     if not path.exists():
         return []
     return [
-        (f"mcp__{name}__{params['name']}", params["arguments"])
+        (mcp_prefixed_tool_name(name, params["name"]), params["arguments"])
         for name, params in map(json.loads, path.read_text().splitlines())
     ]
+
+
+def check_inventory(workspace, data):
+    assert data["workspace"] is True and data["workspace_root"] == str(workspace)
+    assert data["default_repo"] == "alpha"
+    assert [(r["alias"], r["path"], r["absolute_path"], r["is_default"]) for r in data["repos"]] == [
+        (alias, alias, str(workspace / alias), alias == "alpha") for alias in ("alpha", "beta")
+    ]
+
+
+def served_inventory(workspace):
+    from tools.mcp import discover_mcp_tools
+    from tools.registry import registry
+
+    names = [LIST, "mcp__other__list_repos"]
+    assert {SEARCH, OTHER, *names} <= set(discover_mcp_tools())
+    for name in names:
+        response = json.loads(registry.dispatch(name, {}))
+        check_inventory(workspace, json.loads(response["result"]))
+    assert read_frames() == [(name, {}) for name in names]
+    print("Both stdio inventories verified before queries", flush=True)
+
+
+def wire_data(body):
+    value = json.loads(body.partition("\n\n")[2].removesuffix("</untrusted_tool_result>"))
+    data = json.loads(value["result"])
+    assert not data.get("error")
+    return data
+
+
+def check_symbol(body, repo):
+    data = wire_data(body)
+    assert data.get("exact_match") is True
+    assert [row["symbol_id"] for row in data["results"]] == [f"src/{repo}.py::Only{repo.title()}"]
 
 
 def check_dispatch(sent, entries, deferred, guards, frames, available):
@@ -246,12 +308,16 @@ def check_dispatch(sent, entries, deferred, guards, frames, available):
         else:
             allowed.append((name, effective))
             if name == LIST:
-                assert "default_repo" in body and "alpha" in body and "beta" in body
+                data = wire_data(body)
+                assert data["workspace_root"] == str(Path(os.environ["PROBE_DIR"]) / "workspace")
+                assert data["default_repo"] == "alpha"
+            elif implicit and args["query"] == "OnlyAlpha":
+                data = wire_data(body)
+                # The installed server returns a fuzzy match, not an empty list.
+                assert data["exact_match"] is False
+                assert [row["symbol_id"] for row in data["results"]] == ["src/beta.py::OnlyBeta"]
             else:
-                symbol = (
-                    "src/beta.py::OnlyBeta" if effective.get("repo") == "beta" else "src/alpha.py::OnlyAlpha"
-                )
-                assert symbol in body
+                check_symbol(body, effective.get("repo", "alpha"))
     # Independent connections may run concurrently. Result order above is strict.
     assert Counter(json.dumps(x, sort_keys=True) for x in frames) == Counter(
         json.dumps(x, sort_keys=True) for x in allowed
@@ -261,17 +327,15 @@ def check_dispatch(sent, entries, deferred, guards, frames, available):
 def dispatch(server, opts, home, deferred):
     import hermes_yaml as yaml
     from run_agent import AIAgent
-    from tools.mcp import discover_mcp_tools
 
     workspace = home.parent / "workspace"
     data = yaml.safe_load((workspace / ".repowise-workspace.yaml").read_text())
     aliases = [r["alias"] for r in data["repos"]]
     assert data["default_repo"] == "alpha" and aliases == ["alpha", "beta"]
-    tools = discover_mcp_tools()
-    assert {SEARCH, LIST, OTHER} <= set(tools)
+    initial = len(read_frames())
     inventory = workspace / ".repowise-workspace.yaml"
     original = inventory.read_bytes()
-    opts = dict(opts, enabled_toolsets=["mcp-atlas", "mcp-other", "file"])
+    opts = dict(opts, enabled_toolsets=[TOOLSET, "mcp-other", "file"])
     implicit = (SEARCH, {"query": "OnlyBeta", "mode": "symbol"})
     explicit = (SEARCH, {"query": "OnlyAlpha", "mode": "symbol", "repo": "alpha"})
     denied = (SEARCH, {"query": "ApprovalProbe", "mode": "symbol"})
@@ -300,6 +364,8 @@ def dispatch(server, opts, home, deferred):
         available = mode == "unique"
         offset = len(read_frames())
         entries = [implicit, *others, denied if available else (SEARCH, dict(denied[1], repo="alpha"))]
+        if available:
+            entries.append((SEARCH, {"query": "OnlyAlpha", "mode": "symbol"}))
         server.script = [batch(entries)] if deferred else entries.copy()
         if not available:
             retry = (SEARCH, dict(implicit[1], repo="beta"))
@@ -328,7 +394,7 @@ def dispatch(server, opts, home, deferred):
     inventory.write_bytes(original)
     path = "deferred" if deferred else "direct"
     print(
-        f"{path}: {len(cases)} cases, {guard_count} guarded, {len(read_frames())} dispatched; "
+        f"{path}: {len(cases)} cases, {guard_count} guarded, {len(read_frames()) - initial} dispatched; "
         "arguments, approval refusals, retry and result IDs passed",
         flush=True,
     )
@@ -350,7 +416,7 @@ def feedback(server, opts, home, deferred):
     server.script = [
         ("tool_call", {"calls": [{"name": n, "arguments": a}]}) if deferred else (n, a) for n, a in entries
     ] + [("read_file", {"path": str(path)}), "Feedback done"]
-    result = AIAgent(**dict(opts, enabled_toolsets=["mcp-atlas", "file"])).run_conversation(
+    result = AIAgent(**dict(opts, enabled_toolsets=[TOOLSET, "file"])).run_conversation(
         "Feedback fixture"
     )
     assert not server.script and result["final_response"] == "Feedback done"
@@ -389,7 +455,7 @@ def repeat(server, opts, deferred):
     offset = len(read_frames())
     os.environ["PROBE_SILENT"] = "silent"
     try:
-        AIAgent(**dict(opts, enabled_toolsets=["mcp-atlas"])).run_conversation("Repeat fixture")
+        AIAgent(**dict(opts, enabled_toolsets=[TOOLSET])).run_conversation("Repeat fixture")
     finally:
         del os.environ["PROBE_SILENT"]
     assert read_frames()[offset:] == [(CONTEXT, dict(args, repo="beta"))] * 2
@@ -477,6 +543,9 @@ def probe(server):
         )
         assert sorted(hooks) == sorted(manifest["provides_hooks"])
         assert sorted(middleware) == sorted(manifest["provides_middleware"])
+        for method in repowise.adaptive.QUERIES:
+            for key in ("atlas-demo", "atlas_demo", "a" * 38, "a" * 39, SERVER):
+                assert repowise.adaptive.wire_name(key, method) == mcp_prefixed_tool_name(key, method)
         print("Enabled manifest, package, lock, hooks and middleware agree", flush=True)
     totals = Totals()
     logger = logging.getLogger("hermes_plugins.repowise.adaptive")
@@ -524,7 +593,8 @@ def probe(server):
     variant = os.environ["VARIANT"]
     original = project(variant)
     enabled = os.environ["POLICY"] == "enabled"
-    expected = original.replace(VARIANTS[variant], MARK, 1) if enabled else original
+    rule = VARIANTS.get(variant, STEER)
+    expected = original.replace(rule, MARK, 1) if enabled and variant not in PROTECTED else original
     for index, (row, wire) in enumerate(zip(requests, server.requests, strict=True)):
         child = index == 1
         assert row["session"] == (turns[1]["session"] if child else first.session_id)
@@ -536,7 +606,7 @@ def probe(server):
         if not child:
             assert "Unrelated example:\n" + QUOTE in part["text"]
         part["text"] = part["text"].replace(original, expected, 1)
-        assert before == wire["input"]  # includes the fenced examples, user, tool and assistant
+        assert before == wire["input"], (variant, "unexpected wire change")
         assert wire["model"] == MODEL and "instructions" not in wire
         assert str(before[1]).count("[repowise 0.64.1") == 1
         assert ("you MUST call a Repowise MCP tool first" in str(before[1])) != enabled
@@ -549,10 +619,10 @@ def probe(server):
     replay = server.requests[-1]["input"]
     assert QUOTE in replay[1]["content"][0]["text"] and QUOTE in replay[-2]["content"][0]["text"]
     assert replay[-2]["role"] == "assistant" and "[repowise " not in str(replay[-1])
-    assert any(i["type"] == "function_call_output" and VARIANTS[variant] in i["output"] for i in replay)
-    assert Path("../AGENTS.md").read_text() == original
+    assert any(i["type"] == "function_call_output" and rule in i["output"] for i in replay)
+    assert Path("../AGENTS.md").read_bytes() == original.encode()
     assert db.get_messages_as_conversation(first.session_id)[: len(history)] == history
-    if enabled:
+    if enabled and variant not in PROTECTED:
         assert expected not in str(db.get_session(first.session_id))
     print(
         f"{os.environ['POLICY']} {variant}: {len(requests)} Responses requests passed (parent, child, tools, resume)",
@@ -564,19 +634,18 @@ def probe(server):
     assert "requires approval (Terminal check)" in denial and "single-query mode" in denial, denial[:300]
     print("Terminal approval refusal passed", flush=True)
     try:
+        served_inventory(home.parent / "workspace")
         if not enabled:
-            from tools.mcp import discover_mcp_tools
-
-            assert SEARCH in discover_mcp_tools()
+            offset = len(read_frames())
             server.script = [(SEARCH, {"query": "OnlyAlpha", "mode": "symbol"}), "Original done"]
-            AIAgent(**dict(opts, enabled_toolsets=["mcp-atlas"])).run_conversation("Default fixture")
-            assert read_frames() == [(SEARCH, {"query": "OnlyAlpha", "mode": "symbol"})]
-            assert "OnlyAlpha" in server.requests[-1]["input"][-1]["output"]
+            AIAgent(**dict(opts, enabled_toolsets=[TOOLSET])).run_conversation("Default fixture")
+            assert read_frames()[offset:] == [(SEARCH, {"query": "OnlyAlpha", "mode": "symbol"})]
+            check_symbol(server.requests[-1]["input"][-1]["output"], "alpha")
             assert not totals.reports
             return
-        dispatch(server, opts, home, variant == "upstream")
-        feedback(server, opts, home, variant == "upstream")
-        repeat(server, opts, variant == "upstream")
+        dispatch(server, opts, home, DEFERRED)
+        feedback(server, opts, home, DEFERRED)
+        repeat(server, opts, DEFERRED)
         counts = {}
         for report in totals.reports:
             for name, row in report.items():
@@ -584,7 +653,7 @@ def probe(server):
                 assert all(isinstance(value, int) for value in row.values())
                 counts.setdefault(name, Counter()).update(row)
         print("Local totals:", counts, flush=True)
-        assert counts["search_codebase"]["executed"] == 10
+        assert counts["search_codebase"]["executed"] == 11
         assert counts["search_codebase"]["prevented"] == 9
         assert counts["get_answer"]["fallback"] == 2
         assert counts["get_context"]["partial"] == counts["get_context"]["failed"] == 1
@@ -606,9 +675,23 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory(prefix="d1-") as name:
             launch(Path(name), "installed", policy)
         if policy == "enabled":
-            with tempfile.TemporaryDirectory(prefix="d1-") as name:
-                launch(Path(name), "upstream", policy)
+            for variant in ("upstream", *PROTECTED):
+                with tempfile.TemporaryDirectory(prefix="d1-") as name:
+                    launch(Path(name), variant, policy)
 elif __name__ == "probe":
+    from tools.mcp.schema import mcp_prefixed_tool_name
+
+    variant = os.environ["VARIANT"]
+    DEFERRED = variant in ("upstream", "incomplete")
+    SERVER = "atlas-demo" if os.environ["POLICY"] == "enabled" else "atlas"
+    if variant in PROTECTED:
+        SERVER = "atlas-" + "a" * 55
+    TOOLSET = "mcp-" + SERVER
+    SEARCH, LIST, CONTEXT, ANSWER = [
+        mcp_prefixed_tool_name(SERVER, method)
+        for method in ("search_codebase", "list_repos", "get_context", "get_answer")
+    ]
+    os.environ.update(PROBE_SEARCH=SEARCH, PROBE_CONTEXT=CONTEXT, PROBE_ANSWER=ANSWER)
     with ThreadingHTTPServer(("127.0.0.1", 0), Capture) as server:
         home = Path(os.environ["HERMES_HOME"])
         assert home == Path(os.environ["PROBE_DIR"]) / "profile"
@@ -619,7 +702,7 @@ elif __name__ == "probe":
                         "adaptive": os.environ["POLICY"] == "enabled",
                         "diagnostics": True,
                         "workspace": str(home.parent / "workspace"),
-                        "server": "atlas",
+                        "server": SERVER,
                     }
                 )
             )
@@ -628,7 +711,7 @@ elif __name__ == "probe":
             "model": {"default": MODEL, "context_length": 128000},
             "tools": {
                 "tool_search": {
-                    "enabled": "on" if os.environ["VARIANT"] == "upstream" else "off",
+                    "enabled": "on" if DEFERRED else "off",
                     "defer": [SEARCH, LIST, OTHER, CONTEXT, ANSWER],
                 }
             },
@@ -640,7 +723,7 @@ elif __name__ == "probe":
                     "sampling": {"enabled": False},
                     "tools": {"include": ["search_codebase", "list_repos", "get_context", "get_answer"]},
                 }
-                for name in ("atlas", "other")
+                for name in (SERVER, "other")
             },
         }
         with (home / "config.yaml").open("x") as stream:

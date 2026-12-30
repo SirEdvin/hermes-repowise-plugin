@@ -1,5 +1,6 @@
 """One policy per plugin registration. Never infer a workspace from a project file."""
 
+import hashlib
 import json
 import logging
 import os
@@ -32,6 +33,15 @@ QUERIES = {
     "get_dead_code",
     "get_conformance",
 }
+
+
+def wire_name(server, method):
+    # Hermes 958a682, ASCII server keys only. tools.mcp.schema is not a
+    # public plugin import. Clamp the complete sanitized name, not the key.
+    name = f"mcp__{server.replace('-', '_')}__{method}"
+    if len(name) <= 64:
+        return name
+    return name[:55] + "_" + hashlib.sha256(name.encode("ascii")).hexdigest()[:8]
 
 
 def git(cwd, *args):
@@ -125,12 +135,28 @@ class Session:
 
 
 class Policy:
-    def __init__(self, root, server, load, cwd, diagnostics):
+    def __init__(self, root, server, load, cwd, diagnostics, owner):
         self.diagnostics = diagnostics
         self.root, self.load, self.cwd = root, load, cwd
-        self.tools = {f"mcp__{server}__{method}": method for method in QUERIES}
+        self.tools = {wire_name(server, method): method for method in QUERIES}
+        self.toolset = "mcp-" + server
+        self.owner = owner
         self.sessions = {}
         self.lock = RLock()
+
+    def method(self, name, *, guard=False):
+        # Discovery can run after registration. Never infer ownership from a
+        # lossy wire spelling (atlas-demo and atlas_demo share one name).
+        method = self.tools.get(name)
+        if not method:
+            return None
+        try:
+            owner = self.owner(name)
+        except Exception:  # noqa: BLE001 - lookup failure must not let an implicit query through
+            owner = None
+        if owner == self.toolset or (guard and not owner):
+            return method
+        return None
 
     def session(self, key):
         now = clock()
@@ -141,7 +167,7 @@ class Policy:
         return state
 
     def start(self, tool_name, session_id, tool_call_id, **_):
-        if self.diagnostics and tool_name in self.tools and session_id and tool_call_id:
+        if self.diagnostics and self.method(tool_name) and session_id and tool_call_id:
             with self.lock:
                 state = self.session(digest(session_id))
                 key = digest(tool_call_id)
@@ -149,7 +175,7 @@ class Policy:
                     remember(state.started, key, clock())
 
     def finish(self, tool_name, args, result, session_id, tool_call_id, status="ok", **_):
-        method = self.tools.get(tool_name)
+        method = self.method(tool_name)
         if not method or not session_id or not tool_call_id:
             return
         end = clock() if self.diagnostics else None
@@ -243,12 +269,12 @@ class Policy:
         return checkout, member
 
     def route(self, tool_name="", args=None, **_):
-        if tool_name in self.tools and isinstance(args, dict) and not selected(args):
+        if isinstance(args, dict) and not selected(args) and self.method(tool_name):
             _, member = self.member()
             return {"args": dict(args, repo=member["alias"])}
 
     def guard(self, tool_name="", args=None, **_):
         # Request middleware fails open. Independently check the final selection,
         # without touching Git, parsing YAML or starting another dispatch.
-        if tool_name in self.tools and not selected(args):
+        if not selected(args) and self.method(tool_name, guard=True):
             return {"action": "block", "message": "Use list_repos and retry with an explicit alias in repo."}
