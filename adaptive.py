@@ -208,12 +208,14 @@ class Policy:
         if session_id:
             with self.lock:
                 state = self.session(digest(session_id))
-                for item in reversed(request.get("input") or []):
+                for position, item in enumerate(reversed(request.get("input") or []), start=1):
                     if item.get("type") != "function_call_output":
                         break
                     note = state.completed.get(digest(item.get("call_id")))
                     if note:
-                        notes.append("RepoWise result " + str(len(notes) + 1) + " (newest first): " + note)
+                        notes.append(
+                            f"RepoWise result {position} (newest first among all trailing tool outputs): {note}"
+                        )
         return guidance.adapt(request, api_mode, self.cwd, notes[:16])
 
     def end(self, session_id, **_):

@@ -156,6 +156,50 @@ def test_provider(checkout, host):
     assert "no-llm-provider" not in run(7, payload={"error": "bad"})
 
 
+@pytest.mark.parametrize(
+    "calls, position",
+    [
+        (["affected", "healthy"], 2),
+        (["healthy", "affected"], 1),
+        (["affected", "healthy", "unrelated"], 3),
+    ],
+)
+def test_feedback_counts_all_trailing_outputs(checkout, host, tmp_path, calls, position):
+    member = {"repo": "private-member"}
+    finish(host, {"degraded": "no-llm-provider"}, member, call="id-prior", method="get_answer")
+    hit = {"results": [{"path": "example.py"}], "_meta": {"indexed_commit": head(tmp_path)}}
+    clean = finish(host, hit, {"repo": "second"}, call="id-healthy", method="search_codebase")
+    assert clean == "Host instructions"
+    finish(host, hit, member, call="id-affected", method="search_codebase")
+
+    def output(call):
+        return {"type": "function_call_output", "call_id": "id-" + call, "output": "private data"}
+
+    payload = wire("Host instructions")
+    payload["input"].extend([output("prior"), {"type": "function_call"}, *map(output, calls)])
+    before = deepcopy(payload)
+    adapt = host.hooks["llm_request"]
+    result = adapt(request=payload, session_id="s", api_mode="codex_responses")["request"]
+    assert payload == before and result["input"][1:] == before["input"][1:]
+    text = result["input"][0]["content"][0]["text"]
+    assert text.count("RepoWise result ") == text.count("no-llm-provider") == 1
+    assert f"RepoWise result {position} (newest first among all trailing tool outputs):" in text
+    assert not any(value in text for value in ("private", "id-", "example.py", "second"))
+    assert adapt(request=result, session_id="s", api_mode="codex_responses") is None
+
+
+def test_feedback_limit_applies_to_notes_not_positions(checkout, host):
+    payload = wire("Host instructions")
+    for i in range(17):
+        finish(host, {"error": "failed"}, {"repo": "second"}, call=str(i))
+        payload["input"].append({"type": "function_call_output", "call_id": str(i), "output": "error"})
+    payload["input"].append({"type": "function_call_output", "call_id": "unrelated", "output": "ok"})
+    change = host.hooks["llm_request"](request=payload, session_id="s", api_mode="codex_responses")
+    text = change["request"]["input"][0]["content"][0]["text"]
+    assert text.count("RepoWise result ") == 16
+    assert all(f"RepoWise result {i} (" in text for i in range(2, 18))
+
+
 def test_concurrent_sessions(checkout, host, tmp_path):
     data = {"results": [{"path": "example.py"}], "_meta": {"indexed_commit": head(tmp_path)}}
 

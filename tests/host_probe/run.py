@@ -324,6 +324,10 @@ def check_dispatch(sent, entries, deferred, guards, frames, available):
     )
 
 
+def batch(entries):
+    return ("tool_call", {"calls": [{"name": name, "arguments": args} for name, args in entries]})
+
+
 def dispatch(server, opts, home, deferred):
     import hermes_yaml as yaml
     from run_agent import AIAgent
@@ -340,9 +344,6 @@ def dispatch(server, opts, home, deferred):
     explicit = (SEARCH, {"query": "OnlyAlpha", "mode": "symbol", "repo": "alpha"})
     denied = (SEARCH, {"query": "ApprovalProbe", "mode": "symbol"})
     others = [explicit, (LIST, {}), (OTHER, {"query": "OnlyAlpha", "mode": "symbol"})]
-
-    def batch(entries):
-        return ("tool_call", {"calls": [{"name": name, "arguments": args} for name, args in entries]})
 
     ambiguous = {"repos": [*data["repos"], {"path": "beta", "alias": "another"}]}
     cases = {
@@ -465,6 +466,47 @@ def repeat(server, opts, deferred):
     assert "Reuse this evidence" in after[0]["content"][0]["text"], after[0]["content"][0]["text"][-200:]
     assert "OnlyBeta" in after[-1]["output"] and "Independent note." in after[-1]["output"]
     print("Silent startup, two real requests and repeat feedback passed", flush=True)
+
+
+def mixed_feedback(server, opts):
+    from run_agent import AIAgent
+
+    answer = (ANSWER, {"repo": "alpha", "question": "How does OnlyAlpha return a number across modules?"})
+    alpha = (SEARCH, {"mode": "symbol", "repo": "alpha", "query": "OnlyAlpha"})
+    beta = (SEARCH, {"mode": "symbol", "repo": "beta", "query": "OnlyBeta"})
+    control = (OTHER, beta[1])
+    for pair, position in [([alpha, beta], 2), ([beta, alpha], 1), ([alpha, control], 2)]:
+        offset = len(read_frames())
+        server.script = [batch([answer]), batch(pair), batch([beta]), "Mixed done"]
+        agent = AIAgent(**dict(opts, enabled_toolsets=[TOOLSET, "mcp-other"]))
+        result = agent.run_conversation("Mixed feedback fixture")
+        assert not server.script and result["final_response"] == "Mixed done"
+        assert server.frames[-3][offset:] == [answer]
+        assert "no-llm-provider" in server.requests[-3]["input"][-1]["output"]
+        frames = server.frames[-2]
+        assert Counter(json.dumps(x, sort_keys=True) for x in frames[offset + 1 :]) == Counter(
+            json.dumps(x, sort_keys=True) for x in pair
+        )
+        assert read_frames() == [*frames, beta]
+
+        sent = server.requests[-2]["input"]
+        assert sent[0]["role"] == "developer"
+        calls, outputs = sent[-4:-2], sent[-2:]
+        assert [c["call_id"] for c in calls] == [o["call_id"] for o in outputs]
+        assert calls[0]["call_id"] != calls[1]["call_id"]
+        for call, output, entry in zip(calls, outputs, pair, strict=True):
+            assert call["name"] == "tool_call" and json.loads(call["arguments"]) == batch([entry])[1]
+            assert output["type"] == "function_call_output"
+            check_symbol(output["output"], entry[1]["repo"])
+        text = sent[0]["content"][0]["text"]
+        assert text.count("RepoWise result ") == text.count("no-llm-provider") == 1
+        labels = re.findall(r"RepoWise result (\d+) \(newest first", text)
+        assert labels == [str(position)], (position, labels)
+        last = server.requests[-1]["input"]
+        assert sum(i.get("role") == "user" for i in last) == 1
+        assert last[-1]["type"] == "function_call_output" and last[-1]["call_id"] == last[-2]["call_id"]
+        assert "no-llm-provider" not in last[0]["content"][0]["text"]
+    print("Mixed deferred fallback positions 2, 1, 2 (other server); subsequent beta clean", flush=True)
 
 
 def bridge():
@@ -657,6 +699,8 @@ def probe(server):
         assert counts["search_codebase"]["prevented"] == 9
         assert counts["get_answer"]["fallback"] == 2
         assert counts["get_context"]["partial"] == counts["get_context"]["failed"] == 1
+        if DEFERRED:
+            mixed_feedback(server, opts)
     finally:
         shutdown_mcp_servers()
 
