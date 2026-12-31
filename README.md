@@ -9,7 +9,7 @@ The plugin sends Claude Code hook payloads to the installed `repowise-augment` a
 | `transform_tool_result` | `PostToolUse`, `PostToolUseFailure` | Appends the RepoWise context text to the results of `read_file`, `search_files`, `patch`, `write_file`, RepoWise MCP tools and Git history commands in `terminal`. |
 | `pre_tool_call` | `PreToolUse` | Replaces a foreground `terminal` command with the `repowise distill` command that `repowise-rewrite` returns. |
 
-## Upgrading to 0.3.0
+## Upgrading to 0.3.1
 
 **To keep the original hook bridge only**, set `{"adaptive": false}` in the active profile’s `$HERMES_HOME/repowise.json`. Restart Hermes and start a fresh session. Removing the file restores default guidance; it no longer disables it. Disabling the plugin itself turns off the bridge too.
 

@@ -15,7 +15,7 @@ The explicit-only `0.3.0` comparison tree was `6b1238038f764b6062f8d544a2cade362
 
 Hermes `f1efaf662a` does not expose trusted launch arguments. Use the original server key, registry owner, local `stdio` status and a granted native `list_repos` call instead. A disposable observer captured the real plugin context before MCP registration. On separate profiles, test `atlas-demo` through `tap.py` and `repowise` directly. Verify both registered tool owners after discovery. A denied control raises `PermissionError`. Single-repository and filtered workspace controls advertise search but not inventory. Two concurrent calls and another after `discover_plugins(force=True)` returned matching data. Compare the decoded `result` with `structuredContent.result` (an object, not another JSON string). The relay saw three internal calls and one independent caller control. Direct and relay runs passed. These checks exercise host facilities, not plugin deduplication.
 
-## Run the 0.3.0 probe
+## Run the 0.3.1 probe
 
 Start in a trusted checkout. Use the Python interpreter from the active Hermes dependency environment, not the plugin's pytest environment. Put Git, `hermes`, `repowise`, `repowise-augment` and `repowise-rewrite` on `PATH`. Use an isolated `TMPDIR` outside Git checkouts, indexes and workspaces. If the profile directory is versioned, use an isolated runner. The example tests the committed candidate at `HEAD`, not uncommitted changes.
 

@@ -598,7 +598,7 @@ def probe(server):
         project_version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
         lock = tomllib.loads((ROOT / "uv.lock").read_text())
         (package,) = [p for p in lock["package"] if p["name"] == "hermes-repowise-plugin"]
-        assert manifest["version"] == project_version == package["version"] == "0.3.0"
+        assert manifest["version"] == project_version == package["version"] == "0.3.1"
         hooks, middleware = {}, {}
         repowise.register(
             SimpleNamespace(register_hook=hooks.__setitem__, register_middleware=middleware.__setitem__)
