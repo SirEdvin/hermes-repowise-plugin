@@ -30,7 +30,7 @@ def wire(text):
 
 
 @pytest.mark.parametrize("wording", ["Repowise tool", "Repowise MCP tool"])
-def test_exact(host, settings, tmp_path, plugin, wording):
+def test_exact(host, tmp_path, plugin, wording):
     plugin.register(host)
     project = (
         "Alias: atlas.\n" + BLOCK.replace("Repowise tool", wording) + "\n```md\n" + BLOCK + "\n```\n" + RULE
@@ -73,7 +73,7 @@ def test_exact(host, settings, tmp_path, plugin, wording):
         "html_header",
     ],
 )
-def test_ambiguous(host, settings, tmp_path, plugin, case, caplog):
+def test_ambiguous(host, tmp_path, plugin, case, caplog):
     plugin.register(host)
     project = {
         "quote": "~~~\n" + BLOCK + "\n~~~",
@@ -248,3 +248,40 @@ def test_unknown_evidence(checkout, host, tmp_path):
 def test_metadata_fallback(checkout, host):
     text = finish(host, {"_meta": {"degraded": "no-llm-provider"}}, {"repo": "second"}, method="get_answer")
     assert "no-llm-provider" in text
+
+
+@pytest.mark.parametrize("case", ["stable", "changed", "missing", "unknown", "revision", "failed"])
+def test_single_evidence(automatic, host, tmp_path, case):
+    root = str(tmp_path / "tree")
+    automatic.body.update(workspace=False, workspace_root=None, default_repo="default", repos=[
+        dict(alias="default", path=root, absolute_path=root, is_default=True)])
+    assert automatic.route() is automatic.guard() is None
+    args = {"targets": ["example.py"]}
+    data = {"_meta": {"indexed_commit": head(tmp_path)}, "targets": {"example.py": {"type": "file"}}}
+    assert finish(host, data, args) == "Host instructions"
+    path = tmp_path / "linked/example.py"
+    if case == "changed":
+        path.write_text("changed\n")
+    if case == "missing":
+        path.unlink()
+    if case == "unknown":
+        data.pop("_meta")
+    if case == "revision":
+        data["_meta"]["indexed_commit"] = "000000000000"
+    if case == "failed":
+        assert "Verify locally" in finish(host, {}, args, call="failure", status="error")
+    text = finish(host, data, args, call="repeat")
+    assert ("Reuse this evidence" in text) == (case == "stable")
+    assert "repo" not in args and automatic.route() is None
+
+
+def test_result_only(automatic, host):
+    automatic.inventory = False
+    assert automatic.route() is None
+    assert "no-llm-provider" in finish(host, {"degraded": "no-llm-provider"}, {}, method="get_answer")
+    result = {"stale_warning": "changed", "targets": {"x": {"error": "missing"}}}
+    for key in ("second", "third"):
+        text = finish(host, result, {"targets": ["x"]}, call=key)
+        assert "Verify locally" in text and "`x`" in text
+        assert "Reuse" not in text and "no-llm-provider" not in text
+    assert not automatic.calls

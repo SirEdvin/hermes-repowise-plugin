@@ -86,6 +86,29 @@ def test_counts(checkout, host, settings, plugin, tmp_path, caplog, monkeypatch)
     assert SECRET not in caplog.text
 
 
+def test_workspace_consent(checkout, host, plugin, tmp_path, caplog):
+    caplog.set_level("INFO")
+    for consent in (None, False, True):
+        options = {"workspace": str(tmp_path), "server": "atlas"}
+        if consent is not None:
+            options["diagnostics"] = consent
+        (tmp_path / "repowise.json").write_text(json.dumps(options))
+        host.hooks.clear()
+        plugin.register(host)
+        args = {"query": SECRET}
+        routed = host.hooks["tool_request"](tool_name=SEARCH, args=args)["args"]
+        assert routed == {"query": SECRET, "repo": "second"} and "repo" not in args
+        result = {"results": [{"path": "example.py"}], "_meta": {"indexed_commit": head(tmp_path)}}
+        assert finish(host, result, routed, method="search_codebase") == "Host instructions"
+        host.hooks["on_session_end"](session_id="s")
+        if consent:
+            (report,) = summaries(caplog)
+            assert report["search_codebase"]["executed"] == 1
+        else:
+            assert not summaries(caplog)
+        assert SECRET not in caplog.text
+
+
 def test_disabled_and_failure(checkout, host, settings, plugin, tmp_path, monkeypatch, caplog):
     caplog.set_level("DEBUG")
     monkeypatch.setenv("PRIVATE_VALUE", SECRET)
@@ -144,3 +167,21 @@ def test_bounded_and_concurrent(checkout, host, settings, plugin, tmp_path, capl
     (report,) = summaries(caplog)
     assert report["search_codebase"]["prevented"] == 1
     assert report["search_codebase"]["duplicates"] == 11
+
+
+def test_unscoped_execution(automatic, host, plugin, caplog, monkeypatch):
+    automatic.settings.write_text('{"server":"atlas","diagnostics":true}')
+    plugin.register(host)
+    caplog.set_level("INFO")
+    now = [0]
+    monkeypatch.setattr(plugin.adaptive, "clock", lambda: now[0])
+    def lookup():
+        now[0] += 3
+        raise TimeoutError(SECRET)
+    automatic.change = lookup
+    assert automatic.route() is None
+    finish(host, {"results": []}, {}, method="search_codebase")
+    host.hooks["on_session_end"](session_id="s")
+    assert summaries(caplog) == [{"search_codebase": {
+        "executed": 1, "matched": 1, "elapsed_ms": 0, "success": 1}}]
+    assert SECRET not in caplog.text

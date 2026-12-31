@@ -16,7 +16,7 @@ The plugin SHALL enable adaptive guidance in supported local sessions without a 
 #### Scenario: Invalid settings
 - **WHEN** an existing file is unreadable, malformed, not an object or contains an unknown key, invalid value or duplicate key
 - **THEN** the plugin retains only the original bridge and gives a warning without the settings or paths
-- **AND** it does not treat the error as permission to discover a server
+- **AND** it does not treat the error as permission to enable guidance or routing
 
 #### Scenario: Unsupported host
 - **WHEN** the policy is on by default or by explicit selection and the host lacks a required public interface
@@ -28,13 +28,13 @@ The plugin SHALL enable adaptive guidance in supported local sessions without a 
 - **THEN** the adaptive policy does not inspect the checkout, change a request or run a helper
 
 #### Scenario: Independent guidance
-- **WHEN** the host supports adaptive guidance but cannot identify a compatible server
+- **WHEN** the host supports adaptive guidance but the profile has no explicit workspace
 - **THEN** the plugin still adapts recognized instructions for the parent and child sessions
 - **AND** it preserves unrelated text, quoted blocks, stored history and tool results
 - **AND** it does not claim that it routes queries or attach feedback to an unidentified tool
 
 ### Requirement: Feedback for the current session
-For an identified RepoWise server, the plugin SHALL advise reuse for equivalent queries with unchanged evidence. After `no-llm-provider`, it SHALL recommend search or context instead of further synthesis for that member. It SHALL NOT suppress a deliberate retry or substitute an earlier result.
+For the configured workspace server, the plugin SHALL advise reuse for equivalent queries with unchanged evidence. After `no-llm-provider`, it SHALL recommend search or context instead of further synthesis for that member. It SHALL NOT suppress a deliberate retry or substitute an earlier result.
 
 #### Scenario: Provider recovery
 - **WHEN** the provider is unavailable for member A
@@ -46,14 +46,3 @@ For an identified RepoWise server, the plugin SHALL advise reuse for equivalent 
 - **THEN** the agent receives a reuse note and the server still receives the query
 - **AND** a change to the query, checkout, revision or relevant file invalidates the reuse note
 - **AND** the plugin does not treat unknown freshness or a failed call as reusable evidence
-
-#### Scenario: Single repository without routing
-- **WHEN** a confirmed single-repository server returns a partial result, stale evidence or a provider failure without a `repo` argument
-- **THEN** the agent receives the applicable verification or fallback advice without a change to the result
-- **AND** a verified repeat can receive reuse advice without a workspace map
-- **AND** an absent `repo` alone does not count as a prevented call
-
-#### Scenario: Mixed results and profiles
-- **WHEN** one call fails and another succeeds in a batch with results from different repositories
-- **THEN** the advice identifies the affected output even if the calls finish out of order
-- **AND** no advice or evidence state transfers to a different profile, server, repository or session

@@ -10,7 +10,7 @@ from pathlib import Path
 from threading import RLock
 from time import monotonic as clock
 
-from . import guidance
+from . import guidance, inventory
 from .evidence import assess, digest
 
 logger = logging.getLogger(__name__)
@@ -117,7 +117,7 @@ class Session:
         repeated = prior is not None and prior == evidence.fingerprint
         if evidence.fingerprint:
             remember(self.queries, query, evidence.fingerprint)
-        if method == "get_answer":
+        if method == "get_answer" and (selected(args) or evidence.single):
             if evidence.fallback:
                 remember(self.degraded, repo, True)
             elif evidence.synthesis:
@@ -127,7 +127,7 @@ class Session:
             notes.append(evidence.verify)
         if repeated:
             notes.append("Reuse this evidence before repeating the same query.")
-        if repo in self.degraded:
+        if evidence.fallback or ((selected(args) or evidence.single) and repo in self.degraded):
             notes.append(
                 "For this member (no-llm-provider), prefer search_codebase or get_context over get_answer."
             )
@@ -141,6 +141,10 @@ class Policy:
         self.tools = {wire_name(server, method): method for method in QUERIES}
         self.toolset = "mcp-" + server
         self.owner = owner
+        self.inventory_name = wire_name(server, "list_repos")
+        self.fetch = self.expected = self.single = None
+        self.closed = False
+        self.discovery_lock = RLock()
         self.sessions = {}
         self.lock = RLock()
 
@@ -148,7 +152,7 @@ class Policy:
         # Discovery can run after registration. Never infer ownership from a
         # lossy wire spelling (atlas-demo and atlas_demo share one name).
         method = self.tools.get(name)
-        if not method:
+        if self.closed or not method:
             return None
         try:
             owner = self.owner(name)
@@ -188,7 +192,7 @@ class Policy:
                 return
             remember(state.completed, key, "")
             start = state.started.pop(key, None)
-        blocked = status == "blocked" or not selected(args)
+        blocked = status == "blocked"
         evidence = None if blocked else assess(self.member, git, args, result, status)
         with self.lock:
             # Git runs outside the lock. Don't resurrect a closed or evicted session.
@@ -238,32 +242,43 @@ class Policy:
         with self.lock:
             self.sessions.pop(digest(session_id), None)
 
-    def member(self):
+    def close(self):
+        self.closed = True
+
+    def discover(self, tool_name):
+        # Single flight, separate from the session lock. Consume the attempt
+        # before calling out, so a nested notification cannot recurse.
+        with self.discovery_lock:
+            if self.closed or not self.fetch or self.owner(self.inventory_name) != self.toolset:
+                return
+            fetch, self.fetch = self.fetch, None
+            reply = fetch()
+            if reply is None or self.closed:
+                return
+            binding = inventory.decode(reply, *self.checkout(), self.load)
+            if not self.closed and self.method(tool_name) and self.owner(self.inventory_name) == self.toolset:
+                self.root, self.expected, self.single = binding
+
+    def checkout(self):
         top, common = git(
             self.cwd(), "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"
         ).splitlines()
-        checkout, shared = Path(top).resolve(), Path(common).resolve()
-        inventory = self.root / ".repowise-workspace.yaml"
-        if not inventory.is_file() or inventory.stat().st_size > 1024 * 1024:
+        return Path(top).resolve(), Path(common).resolve()
+
+    def member(self):
+        if self.root is None and self.single is None:
             raise ValueError
-        rows = self.load(inventory.read_text(encoding="utf-8"))["repos"]
-        if not isinstance(rows, list) or len(rows) > 4096:
-            raise ValueError
-        aliases = set()
+        checkout, shared = self.checkout()
+        if self.single is not None:
+            if self.single != checkout and self.single / ".git" != shared:
+                raise ValueError
+            return checkout, {"alias": None, "path": str(self.single)}
+        rows = inventory.read_map(self.root, self.load, self.expected)
         matches = []
         for row in rows:
-            path, alias = row["path"], row["alias"]
-            if (
-                not isinstance(path, str)
-                or not path.strip()
-                or not isinstance(alias, str)
-                or not alias.strip()
-                or alias != alias.strip()
-                or alias == "all"
-                or alias in aliases
-            ):
+            path = row["path"]
+            if not isinstance(path, str) or not path.strip():
                 raise ValueError
-            aliases.add(alias)
             primary = (self.root / path).resolve()
             if primary == checkout or primary / ".git" == shared:
                 matches.append(row)
@@ -271,12 +286,19 @@ class Policy:
         return checkout, member
 
     def route(self, tool_name="", args=None, **_):
-        if isinstance(args, dict) and not selected(args) and self.method(tool_name):
+        if not isinstance(args, dict) or selected(args) or not self.method(tool_name):
+            return
+        if self.root is None:
+            self.discover(tool_name)
+        if self.root and not self.closed:
+            if self.expected and self.owner(self.inventory_name) != self.toolset:
+                return
             _, member = self.member()
-            return {"args": dict(args, repo=member["alias"])}
+            if not self.closed and self.method(tool_name):
+                return {"args": dict(args, repo=member["alias"])}
 
     def guard(self, tool_name="", args=None, **_):
         # Request middleware fails open. Independently check the final selection,
         # without touching Git, parsing YAML or starting another dispatch.
-        if not selected(args) and self.method(tool_name, guard=True):
+        if self.root and not selected(args) and self.method(tool_name, guard=True):
             return {"action": "block", "message": "Use list_repos and retry with an explicit alias in repo."}

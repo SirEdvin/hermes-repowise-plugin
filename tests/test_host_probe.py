@@ -22,6 +22,14 @@ def test_unsafe_parent(tmp_path, monkeypatch, marker):
         run.launch(nested, "installed")
 
 
+@pytest.mark.parametrize("marker", [".git", ".repowise-workspace.yaml", ".repowise"])
+def test_unsafe_root(tmp_path, monkeypatch, marker):
+    (tmp_path / marker).touch()
+    monkeypatch.setattr(run.subprocess, "run", lambda *a, **kw: pytest.fail("started a helper"))
+    with pytest.raises(RuntimeError, match="unsafe probe"):
+        run.launch(tmp_path, "installed")
+
+
 def test_user_config_is_not_an_index(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / ".repowise").mkdir()
