@@ -1,6 +1,6 @@
 [project]
 name = "hermes-repowise-plugin"
-version = "0.2.0"
+version = "0.3.0"
 description = "Hermes directory plugin that bridges Hermes hooks to the RepoWise hook programs."
 readme = "README.md"
 license = "MIT"

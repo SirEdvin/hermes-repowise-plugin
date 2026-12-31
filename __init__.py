@@ -1,7 +1,6 @@
 """Hermes plugin that bridges Hermes hooks to the RepoWise hook programs for Claude Code.
 
-The two external helpers remain optional at runtime. Local operators can also
-opt into workspace routing and adaptive guidance.
+Supported local sessions get adaptive guidance and optional workspace discovery.
 """
 
 import json
@@ -217,33 +216,101 @@ def _interfaces():
             safe_load, owner)
 
 
-def _policy(ctx):
+def _unique_settings(pairs):
+    options = dict(pairs)
+    if len(options) != len(pairs):
+        raise ValueError
+    return options
+
+
+def _settings():
+    path = _home() / 'repowise.json'
     try:
-        options = json.loads((_home() / 'repowise.json').read_text(encoding='utf-8'))
-        if options.get('adaptive') is not True:
-            return None
-        root = Path(options['workspace'])
-        server = options.get('server', 'repowise')
-        if (not root.is_absolute() or not re.fullmatch(r'[A-Za-z0-9_-]+', server)
-                or not isinstance(options.get('diagnostics', False), bool)
-                or options.keys() - {'adaptive', 'workspace', 'server', 'diagnostics'}):
+        path.lstat()
+    except FileNotFoundError:
+        return {}
+    if not path.is_file():
+        raise ValueError
+    options = json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=_unique_settings)
+    if (not isinstance(options, dict) or options.keys() - {'adaptive', 'workspace', 'server', 'diagnostics', 'routing'}
+            or options.get('routing', 'auto') not in ('auto', 'off')
+            or not isinstance(options.get('adaptive', True), bool)
+            or not isinstance(options.get('diagnostics', False), bool)
+            or not re.fullmatch(r'[A-Za-z0-9_-]+', options.get('server', 'repowise'))):
+        raise ValueError
+    if 'workspace' in options:
+        root = options['workspace']
+        if not isinstance(root, str) or '\0' in root or not Path(root).is_absolute():
             raise ValueError
-    except (FileNotFoundError, ImportError):
-        return None
-    except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError):
-        logger.warning('repowise: invalid settings')
-        return None
+    return options
+
+
+def _supports_guidance():
+    from agent.runtime_cwd import resolve_agent_cwd
+    from hermes_sdk import middleware
+
+    return callable(resolve_agent_cwd) and middleware.llm_request.name == 'llm_request'
+
+
+def _guidance_request(request, api_mode, **_):
+    from . import guidance
+
+    return guidance.adapt(request, api_mode, _cwd, ())
+
+
+def _discovery(ctx, server):
+    from hermes_cli.config import ConfigStore
+    from .onboarding import local_server, offer
+
+    home = _home()
+    store = ConfigStore.for_home(home)
+
+    def fetch():
+        if _home() != home or not local_server(store, server):
+            return None
+        try:
+            return ctx.call_mcp(server, 'list_repos', {}, timeout=3)
+        except PermissionError:
+            offer(ctx, server)
+            return None
+
+    return fetch
+
+
+def _policy(ctx):
+    # Guidance needs no registry, inventory, or per-session result state.
     try:
+        options = _settings()
+    except (OSError, ValueError, TypeError, RecursionError):
+        logger.warning('repowise: invalid settings')
+        return None, None
+    except ImportError:
+        logger.warning('repowise: adaptive policy unavailable')
+        return None, None
+    if not options.get('adaptive', True):
+        return None, None
+    try:
+        if not callable(getattr(ctx, 'register_middleware', None)):
+            raise ValueError
+        if 'workspace' not in options and not callable(getattr(ctx, 'call_mcp', None)):
+            if not _supports_guidance():
+                raise ValueError
+            return _guidance_request, None
         hooks, middleware, load, owner = _interfaces()
-        if (not callable(getattr(ctx, 'register_middleware', None)) or not callable(load)
-                or not {'tool_request', 'llm_request'} <= middleware
+        if (not callable(load) or not {'tool_request', 'llm_request'} <= middleware
                 or not {'pre_tool_call', 'on_tool_start', 'post_tool_call', 'on_session_end', 'on_session_finalize'} <= hooks):
             raise ValueError
         from .adaptive import Policy
-        return Policy(root, server, load, lambda: _cwd(), options.get('diagnostics', False), owner)
+        root = Path(options['workspace']) if 'workspace' in options and options.get('routing') != 'off' else None
+        server = options.get('server', 'repowise')
+        policy = Policy(root, server, load, lambda: _cwd(), options.get('diagnostics', False), owner)
+        if root is None and options.get('routing') != 'off' and callable(getattr(ctx, 'on_unload', None)):
+            policy.fetch = _discovery(ctx, server)
+            ctx.on_unload(policy.close)
+        return policy.request, policy
     except Exception:  # noqa: BLE001 - optional host interfaces must not disable the bridge
         logger.warning('repowise: adaptive policy unavailable')
-        return None
+        return None, None
 
 
 def register(ctx):
@@ -251,14 +318,22 @@ def register(ctx):
     if missing:
         logger.warning("repowise: %s not found on PATH; hooks not registered", ", ".join(missing))
         return
-    policy = _policy(ctx) if _local() else None
+    if _local() and callable(getattr(ctx, 'register_cli_command', None)):
+        try:
+            from .onboarding import register_setup
+            register_setup(ctx)
+        except Exception:  # noqa: BLE001 - older hosts may lack the configuration store
+            logger.warning('repowise: interactive setup unavailable')
+    request, policy = _policy(ctx) if _local() else (None, None)
     if policy:
         ctx.register_middleware('tool_request', _fail_open(policy.route))
-        ctx.register_middleware('llm_request', _fail_open(policy.request))
         ctx.register_hook('on_tool_start', _fail_open(policy.start))
         ctx.register_hook('post_tool_call', _fail_open(policy.finish))
         ctx.register_hook('on_session_end', _fail_open(policy.end))
         ctx.register_hook('on_session_finalize', _fail_open(policy.finalize))
+
+    if request:
+        ctx.register_middleware('llm_request', _fail_open(request))
 
     def startup(**kwargs):
         out = on_pre_llm_call(**kwargs)
@@ -273,6 +348,6 @@ def register(ctx):
                 return refusal
         return on_pre_tool_call(**kwargs)
 
-    ctx.register_hook("pre_llm_call", startup if policy else on_pre_llm_call)
+    ctx.register_hook("pre_llm_call", startup if request else on_pre_llm_call)
     ctx.register_hook("pre_tool_call", guard if policy else on_pre_tool_call)
     ctx.register_hook("transform_tool_result", on_transform_tool_result)

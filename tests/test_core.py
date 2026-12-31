@@ -5,7 +5,7 @@ import pytest
 
 
 @pytest.mark.parametrize('parent', ['', 'parent'])
-def test_adaptive_startup(plugin, host, settings, parent, hook, data):
+def test_adaptive_startup(plugin, host, parent, hook, data):
     plugin.register(host)
     start = host.hooks['pre_llm_call']
     kwargs = {'session_id': 's', 'parent_session_id': parent}

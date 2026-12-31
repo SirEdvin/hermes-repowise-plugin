@@ -1,6 +1,6 @@
 name: repowise
-version: 0.2.0
-description: Bridge RepoWise hooks with optional local workspace routing, guidance and diagnostics.
+version: 0.3.0
+description: Bridge RepoWise hooks with local adaptive guidance, workspace discovery and routing and optional diagnostics.
 provides_hooks:
   - pre_llm_call
   - pre_tool_call

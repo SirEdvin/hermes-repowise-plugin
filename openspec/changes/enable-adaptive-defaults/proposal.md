@@ -1,15 +1,14 @@
-# Proposal: Enable adaptive retrieval by default
+# Proposal: Enable adaptive guidance by default
 
 ## Why
 
-With `0.2.0`, a normal installation still tells the agent to call RepoWise before it reads a known file. A query without `repo` can also search the wrong project.
+`0.2.0` requires an explicit workspace to relax mandatory retrieval instructions. Users of one repository should also be able to read a known file directly.
 
 ## What Changes
 
-- **BREAKING**: Give new and upgraded local installations adaptive guidance without a `repowise.json` file. Keep an explicit opt-out.
-- Detect a compatible local RepoWise server from the active profile. Select a workspace member only for a verified workspace.
-- Keep single-repository queries usable. Give feedback about repeated queries, stale results and unavailable providers without requiring workspace routing.
-- Preserve valid explicit settings. Keep measurements off until the operator enables them.
+- **BREAKING**: Enable guidance by default in supported local sessions. A valid `workspace` enables routing even if `adaptive` is absent.
+- Keep `adaptive: false` as the opt-out. Keep measurements off unless an operator explicitly enables them for a workspace.
+- Leave queries unchanged without an explicit workspace. Defer automatic discovery and single-repository feedback to `discover-repowise-server`.
 
 ## Capabilities
 
@@ -19,10 +18,10 @@ None.
 
 ### Modified Capabilities
 
-- `retrieval-guidance`: Change the activation rules and separate feedback from routing.
-- `workspace-routing`: Detect the server and distinguish an unknown server from an unresolved workspace member.
-- `retrieval-diagnostics`: Require explicit consent when the adaptive policy starts automatically.
+- `retrieval-guidance`: Adapt recognized instructions independently of routing. Limit result feedback to the configured workspace.
+- `workspace-routing`: Use only an explicit workspace for routing.
+- `retrieval-diagnostics`: Require explicit consent and an active workspace.
 
 ## Impact
 
-Target the public plugin at `0.3.0`. Change registration, repository selection, evidence checks, tests and operator instructions. Keep the existing `hook-bridge` contract, helper programs and approval rules. Do not modify Hermes, RepoWise, live profiles, the marketplace entry or a published release.
+This change is the first step of `0.3.0`. Apply `discover-repowise-server` second in the same version. Update registration, tests and operator instructions. Keep the existing hook bridge, helpers and approval rules. Do not modify Hermes, RepoWise, live profiles, the marketplace entry or a published release.

@@ -38,6 +38,7 @@ class Evidence:
     stale: bool
     verify: str
     fingerprint: bytes | None
+    single: bool
 
 
 def assess(member, git, args, result, status):
@@ -73,10 +74,11 @@ def assess(member, git, args, result, status):
                 paths.add(item["path"])
     if isinstance(args.get("symbol_id"), str):
         paths.add(args["symbol_id"].partition("::")[0])
-    verified = False
+    verified = single = False
     try:
         top, row = member()
-        if args.get("repo") == row["alias"]:
+        single = row["alias"] is None and args.get("repo") is None
+        if single or args.get("repo") == row["alias"]:
             head = git(top, "rev-parse", "HEAD")
             revision = (
                 meta.get("indexed_commit") or body.get("indexed_commit") or row.get("last_commit_at_index")
@@ -123,4 +125,4 @@ def assess(member, git, args, result, status):
     fingerprint = None
     if not (verify or degraded):
         fingerprint = digest((str(top), head, row["path"], row["alias"], body))
-    return Evidence(failed, fallback, synthesis, resolved, missing, stale, verify, fingerprint)
+    return Evidence(failed, fallback, synthesis, resolved, missing, stale, verify, fingerprint, single)

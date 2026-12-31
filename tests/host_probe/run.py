@@ -65,10 +65,15 @@ def check_parent(parent):
         raise RuntimeError("unsafe probe directory: use TMPDIR outside checkouts and RepoWise workspaces")
 
 
-def launch(tmp, variant, policy="enabled", source=ROOT):
-    tmp = tmp.resolve(strict=True)
-    for parent in tmp.parents:
+def check_directory(path):
+    root = path.resolve(strict=True)
+    for parent in (root, *root.parents):
         check_parent(parent)
+    return root
+
+
+def launch(tmp, variant, policy="enabled", source=ROOT):
+    tmp = check_directory(tmp)
     env = {
         "PATH": os.environ["PATH"],
         "HOME": str(tmp),
@@ -278,6 +283,14 @@ def check_symbol(body, repo):
     assert [row["symbol_id"] for row in data["results"]] == [f"src/{repo}.py::Only{repo.title()}"]
 
 
+def check_denial(body, reason):
+    # Newer Hermes labels approval requests made after an argument rewrite.
+    prefixes = ("", "Asked about arguments a plugin has changed: ")
+    assert "single-query mode" in body and any(
+        f"requires approval ({prefix}{reason})" in body for prefix in prefixes
+    ), body[:300]
+
+
 def check_dispatch(sent, entries, deferred, guards, frames, available):
     names = {t["name"] for t in sent["tools"]}
     assert ("tool_call" in names) == deferred and (SEARCH in names) != deferred
@@ -304,13 +317,15 @@ def check_dispatch(sent, entries, deferred, guards, frames, available):
         if implicit and not available:
             assert "retry with an explicit alias" in body and '"executed": false' in body
         elif args.get("query") == "ApprovalProbe":
-            assert "requires approval (D1 approval required)" in body and "single-query mode" in body
+            check_denial(body, "D1 approval required")
         else:
             allowed.append((name, effective))
             if name == LIST:
                 data = wire_data(body)
                 assert data["workspace_root"] == str(Path(os.environ["PROBE_DIR"]) / "workspace")
                 assert data["default_repo"] == "alpha"
+            elif args.get("repo") == "all":
+                assert "OnlyAlpha" in json.dumps(wire_data(body))
             elif implicit and args["query"] == "OnlyAlpha":
                 data = wire_data(body)
                 # The installed server returns a fuzzy match, not an empty list.
@@ -349,6 +364,7 @@ def dispatch(server, opts, home, deferred):
     cases = {
         "unique": original.decode(),
         "ambiguous": json.dumps(ambiguous),
+        "duplicate": json.dumps({"repos": [*data["repos"], {"path": "unused", "alias": "BETA"}]}),
         "absent": None,
         "malformed": "{",
         "unreadable": False,
@@ -367,6 +383,7 @@ def dispatch(server, opts, home, deferred):
         entries = [implicit, *others, denied if available else (SEARCH, dict(denied[1], repo="alpha"))]
         if available:
             entries.append((SEARCH, {"query": "OnlyAlpha", "mode": "symbol"}))
+            entries.append((SEARCH, dict(explicit[1], repo="all")))
         server.script = [batch(entries)] if deferred else entries.copy()
         if not available:
             retry = (SEARCH, dict(implicit[1], repo="beta"))
@@ -387,9 +404,11 @@ def dispatch(server, opts, home, deferred):
                 "start",
                 "finish",
             ]
-        check_dispatch(
-            server.requests[-1], entries, deferred, guards[guard_count:], read_frames()[offset:], available
-        )
+        frames = read_frames()[offset:]
+        if available and os.environ["POLICY"] == "auto":
+            assert frames.count((LIST, {})) == 2, frames
+            frames.remove((LIST, {}))  # One internal inventory, one caller inventory.
+        check_dispatch(server.requests[-1], entries, deferred, guards[guard_count:], frames, available)
         guard_count = len(guards)
     inventory.rmdir()
     inventory.write_bytes(original)
@@ -569,7 +588,8 @@ def probe(server):
     home = get_hermes_home()
     assert home == Path(os.environ["PROBE_DIR"]) / "profile"
     discover_plugins()
-    if os.environ["POLICY"] == "enabled":
+    policy = os.environ["POLICY"]
+    if policy in ("workspace", "enabled"):
         from types import SimpleNamespace
 
         from hermes_plugins import repowise
@@ -578,7 +598,7 @@ def probe(server):
         project_version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
         lock = tomllib.loads((ROOT / "uv.lock").read_text())
         (package,) = [p for p in lock["package"] if p["name"] == "hermes-repowise-plugin"]
-        assert manifest["version"] == project_version == package["version"] == "0.2.0"
+        assert manifest["version"] == project_version == package["version"] == "0.3.0"
         hooks, middleware = {}, {}
         repowise.register(
             SimpleNamespace(register_hook=hooks.__setitem__, register_middleware=middleware.__setitem__)
@@ -634,7 +654,7 @@ def probe(server):
     assert len(requests) == 5
     variant = os.environ["VARIANT"]
     original = project(variant)
-    enabled = os.environ["POLICY"] == "enabled"
+    enabled = policy not in ("baseline", "rollback")
     rule = VARIANTS.get(variant, STEER)
     expected = original.replace(rule, MARK, 1) if enabled and variant not in PROTECTED else original
     for index, (row, wire) in enumerate(zip(requests, server.requests, strict=True)):
@@ -673,17 +693,22 @@ def probe(server):
     server.script = [("terminal", {"command": "git status"}), "Approval done"]
     AIAgent(**dict(opts, enabled_toolsets=["terminal"])).run_conversation("Approval fixture")
     denial = server.requests[-1]["input"][-1]["output"]
-    assert "requires approval (Terminal check)" in denial and "single-query mode" in denial, denial[:300]
+    check_denial(denial, "Terminal check")
     print("Terminal approval refusal passed", flush=True)
     try:
         served_inventory(home.parent / "workspace")
-        if not enabled:
+        if policy not in ("enabled", "auto"):  # One controlled implicit call.
             offset = len(read_frames())
-            server.script = [(SEARCH, {"query": "OnlyAlpha", "mode": "symbol"}), "Original done"]
+            member = "beta" if policy in ("workspace", "granted") else "alpha"
+            args = {"query": "Only" + member.title(), "mode": "symbol"}
+            server.script = [(SEARCH, args), "Query done"]
             AIAgent(**dict(opts, enabled_toolsets=[TOOLSET])).run_conversation("Default fixture")
-            assert read_frames()[offset:] == [(SEARCH, {"query": "OnlyAlpha", "mode": "symbol"})]
-            check_symbol(server.requests[-1]["input"][-1]["output"], "alpha")
+            expected_args = dict(args, repo=member) if member == "beta" else args
+            discovery = [(LIST, {})] if policy == "granted" else []
+            assert read_frames()[offset:] == [*discovery, (SEARCH, expected_args)], read_frames()[offset:]
+            check_symbol(server.requests[-1]["input"][-1]["output"], member)
             assert not totals.reports
+            print(f"{policy}: {member} verified, no totals", flush=True)
             return
         dispatch(server, opts, home, DEFERRED)
         feedback(server, opts, home, DEFERRED)
@@ -695,8 +720,8 @@ def probe(server):
                 assert all(isinstance(value, int) for value in row.values())
                 counts.setdefault(name, Counter()).update(row)
         print("Local totals:", counts, flush=True)
-        assert counts["search_codebase"]["executed"] == 11
-        assert counts["search_codebase"]["prevented"] == 9
+        assert counts["search_codebase"]["executed"] == 14
+        assert counts["search_codebase"]["prevented"] == 11
         assert counts["get_answer"]["fallback"] == 2
         assert counts["get_context"]["partial"] == counts["get_context"]["failed"] == 1
         if DEFERRED:
@@ -710,16 +735,23 @@ if __name__ == "__main__":
         raise SystemExit("Run without -O: assertions are the probe.")
     parser = argparse.ArgumentParser()
     parser.add_argument("--baseline", type=Path)
-    parser.add_argument("--mode", choices=["default", "enabled", "rollback"])
+    modes = ["default", "workspace", "enabled", "rollback", "granted", "auto", "off"]
+    parser.add_argument("--mode", choices=modes)
     options = parser.parse_args()
+    check_directory(Path.cwd())
+    check_directory(Path(tempfile.gettempdir()))
     if options.baseline:
+        options.baseline = check_directory(options.baseline)
+        for path in (ROOT / f for f in ("plugin.yaml", "__init__.py", "adaptive.py", "evidence.py", "guidance.py")):
+            if not (options.baseline / path.name).is_file():
+                parser.error(f"incomplete baseline: missing {path.name}")
         with tempfile.TemporaryDirectory(prefix="baseline-") as name:
             launch(Path(name), "installed", "baseline", options.baseline)
-    for policy in [options.mode] if options.mode else ["default", "enabled", "rollback"]:
+    for policy in [options.mode] if options.mode else modes:
         with tempfile.TemporaryDirectory(prefix="d1-") as name:
             launch(Path(name), "installed", policy)
-        if policy == "enabled":
-            for variant in ("upstream", *PROTECTED):
+        if policy in ("enabled", "auto"):
+            for variant in (("upstream", *PROTECTED) if policy == "enabled" else ("upstream",)):
                 with tempfile.TemporaryDirectory(prefix="d1-") as name:
                     launch(Path(name), variant, policy)
 elif __name__ == "probe":
@@ -727,7 +759,9 @@ elif __name__ == "probe":
 
     variant = os.environ["VARIANT"]
     DEFERRED = variant in ("upstream", "incomplete")
-    SERVER = "atlas-demo" if os.environ["POLICY"] == "enabled" else "atlas"
+    SERVER = "atlas-demo" if os.environ["POLICY"] in ("enabled", "auto") else "atlas"
+    if os.environ["POLICY"] in ("workspace", "default", "off", "granted"):
+        SERVER = "repowise"
     if variant in PROTECTED:
         SERVER = "atlas-" + "a" * 55
     TOOLSET = "mcp-" + SERVER
@@ -739,8 +773,11 @@ elif __name__ == "probe":
     with ThreadingHTTPServer(("127.0.0.1", 0), Capture) as server:
         home = Path(os.environ["HERMES_HOME"])
         assert home == Path(os.environ["PROBE_DIR"]) / "profile"
-        if os.environ["POLICY"] in ("enabled", "rollback"):
-            (home / "repowise.json").write_text(
+        settings = home / "repowise.json"
+        if os.environ["POLICY"] == "workspace":
+            settings.write_text(json.dumps({"workspace": str(home.parent / "workspace")}))
+        elif os.environ["POLICY"] in ("enabled", "rollback"):
+            settings.write_text(
                 json.dumps(
                     {
                         "adaptive": os.environ["POLICY"] == "enabled",
@@ -770,10 +807,18 @@ elif __name__ == "probe":
                 for name in (SERVER, "other")
             },
         }
+        if os.environ["POLICY"] in ("auto", "granted", "off"):
+            config["plugins"]["entries"] = {"repowise": {"mcp_allowlist": [SERVER]}}
+        if os.environ["POLICY"] == "auto":
+            settings.write_text(json.dumps({"server": SERVER, "diagnostics": True}))
+        if os.environ["POLICY"] == "off":
+            settings.write_text(json.dumps({"routing": "off"}))
         with (home / "config.yaml").open("x") as stream:
             json.dump(config, stream)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
+            previous = settings.read_bytes() if settings.exists() else None
             probe(server)
+            assert (settings.read_bytes() if settings.exists() else None) == previous
         finally:
             server.shutdown()
